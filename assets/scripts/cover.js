@@ -167,10 +167,17 @@
     }
 
     function playVideo() {
-        var frame = document.createElement('iframe');
+        var id = current.media.getAttribute('data-video');
+        var frame;
 
+        // Only ever interpolate a plain YouTube id into the embed URL.
+        if (!/^[A-Za-z0-9_-]{6,20}$/.test(id)) {
+            return;
+        }
+
+        frame = document.createElement('iframe');
         frame.setAttribute('type', 'text/html');
-        frame.setAttribute('src', 'https://www.youtube.com/embed/' + current.media.getAttribute('data-video') + '?autoplay=1');
+        frame.setAttribute('src', 'https://www.youtube.com/embed/' + encodeURIComponent(id) + '?autoplay=1');
         frame.setAttribute('frameborder', '0');
         frame.setAttribute('allow', 'autoplay; encrypted-media');
         frame.setAttribute('allowfullscreen', '');
