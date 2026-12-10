@@ -109,6 +109,10 @@
     function stopSoundcloud() {
         if (soundcloud.widget) {
             soundcloud.widget.pause();
+        } else if (soundcloud.frame) {
+            // Without the Widget API there is no pause method; reloading the
+            // non-autoplay URL stops the fallback iframe's audio.
+            soundcloud.frame.setAttribute('src', soundcloudUrl(false));
         }
 
         soundcloud.pending = false;
