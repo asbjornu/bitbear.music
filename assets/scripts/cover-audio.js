@@ -19,6 +19,8 @@
 
     var context = null;
     var libPromise = null;
+    var libScript = null;
+    var runtimeReady = false;
     var session = null;
     var utf8 = new TextDecoder('utf-8');
     var latin1 = new TextDecoder('windows-1252');
@@ -59,29 +61,99 @@
     }
 
     function loadLib() {
-        if (!libPromise) {
-            libPromise = new Promise(function (resolve, reject) {
-                if (window.libopenmpt && window.libopenmpt._openmpt_module_create_from_memory) {
+        var promise;
+
+        if (libPromise) {
+            return libPromise;
+        }
+
+        promise = new Promise(function (resolve, reject) {
+            var settled = false;
+            var timer = 0;
+
+            function settle() {
+                settled = true;
+                window.clearTimeout(timer);
+                window.removeEventListener('unhandledrejection', onRejection);
+            }
+
+            function succeed() {
+                if (!settled) {
+                    settle();
+                    runtimeReady = true;
                     resolve(window.libopenmpt);
+                }
+            }
+
+            function fail(message) {
+                if (settled) {
                     return;
                 }
 
-                var lib = window.libopenmpt || {};
-                lib.onRuntimeInitialized = function () {
-                    resolve(window.libopenmpt);
-                };
-                window.libopenmpt = lib;
+                settle();
+                runtimeReady = false;
 
-                var element = document.createElement('script');
-                element.src = base + 'libopenmpt/libopenmpt.js';
-                element.onerror = function () {
-                    reject(new Error('Could not load libopenmpt'));
-                };
-                document.head.appendChild(element);
-            });
-        }
+                // Throw the half-initialised runtime away so Retry can load
+                // the engine from scratch.
+                window.libopenmpt = {};
+                if (libScript && libScript.parentNode) {
+                    libScript.parentNode.removeChild(libScript);
+                }
+                libScript = null;
+                reject(new Error(message));
+            }
 
-        return libPromise;
+            // A missing or broken .wasm rejects inside emscripten rather than
+            // firing the script's onerror, so catch that as well.
+            function onRejection(event) {
+                if (event.reason instanceof TypeError ||
+                        event.reason instanceof window.WebAssembly.RuntimeError) {
+                    fail('libopenmpt failed to start');
+                }
+            }
+
+            if (runtimeReady && window.libopenmpt) {
+                settle();
+                resolve(window.libopenmpt);
+                return;
+            }
+
+            var lib = window.libopenmpt || {};
+
+            lib.onRuntimeInitialized = succeed;
+
+            // Some failures abort the runtime instead of rejecting.
+            lib.onAbort = function (reason) {
+                fail('libopenmpt aborted' + (reason ? ': ' + reason : ''));
+            };
+
+            window.libopenmpt = lib;
+
+            var element = document.createElement('script');
+            element.src = base + 'libopenmpt/libopenmpt.js';
+            element.onerror = function () {
+                fail('Could not load libopenmpt');
+            };
+
+            libScript = element;
+            window.addEventListener('unhandledrejection', onRejection);
+            timer = window.setTimeout(function () {
+                fail('libopenmpt did not start');
+            }, 20000);
+            document.head.appendChild(element);
+        });
+
+        libPromise = promise;
+
+        // Never cache a rejection: Retry should be able to fetch the engine
+        // again after a transient failure.
+        promise.catch(function () {
+            if (libPromise === promise) {
+                libPromise = null;
+            }
+        });
+
+        return promise;
     }
 
     function clock(seconds) {
@@ -224,6 +296,7 @@
             patternIndex: -1,
             rowIndex: -1,
             metaText: '',
+            seeking: false,
             bars: [],
             fontSize: 0,
             windowRows: 0,
@@ -332,20 +405,33 @@
         };
 
         ui.seek.disabled = false;
+        ui.seek.addEventListener('pointerdown', function () {
+            current.seeking = true;
+        });
+        ui.seek.addEventListener('pointercancel', function () {
+            current.seeking = false;
+        });
         ui.seek.addEventListener('input', function () {
+            current.seeking = true;
             ui.time.textContent = clock((ui.seek.value / 1000) * current.duration) +
                 ' / ' + clock(current.duration);
         });
         ui.seek.addEventListener('change', function () {
             lib._openmpt_module_set_position_seconds(module, (ui.seek.value / 1000) * current.duration);
+            current.seeking = false;
         });
 
         current.render = function () {
             var position = lib._openmpt_module_get_position_seconds(module);
 
             drawMeters(current);
-            ui.time.textContent = clock(position) + ' / ' + clock(current.duration);
-            ui.seek.value = String(Math.round((position / current.duration) * 1000));
+
+            // While the slider is being dragged, the reader owns it; otherwise
+            // the loop would snap it back before `change` commits the seek.
+            if (!current.seeking) {
+                ui.time.textContent = clock(position) + ' / ' + clock(current.duration);
+                ui.seek.value = String(Math.round((position / current.duration) * 1000));
+            }
 
             if (ui.pattern) {
                 try {
@@ -732,6 +818,7 @@
         current.ui.toggle.textContent = 'Play';
         current.ui.toggle.setAttribute('aria-label', 'Play \u201c' + current.title + '\u201d');
         current.ui.seek.value = 0;
+        current.seeking = false;
         current.ui.time.textContent = clock(0) + ' / ' + clock(current.duration);
         drawMeters(current);
         notify(current);
