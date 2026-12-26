@@ -515,12 +515,41 @@
         return current.names[number];
     }
 
-    // Shrink the font until every channel column fits the modal width.
+    // libopenmpt's formatted cell is `note instr volume effect` in 13 columns;
+    // fitFont picks the longest prefix of that cell whose column fits the
+    // modal at a readable size, so every channel is visible without clipping.
+    var CELL_WIDTHS = [13, 9, 6, 3];
+    var MIN_FONT = 6;
+
     function fitFont(current, columns) {
         var width = current.ui.viewport.clientWidth || 0;
-        var size = width ? ((width - 24) / columns) / 8.5 : 9;
+        // Monospace advance per px of font size, plus the gutter (3 chars).
+        var advance = 0.602;
+        var prefix = CELL_WIDTHS[CELL_WIDTHS.length - 1];
+        var size = 0;
+        var index;
+        var candidate;
 
-        size = Math.max(5, Math.min(16, size));
+        if (width) {
+            for (index = 0; index < CELL_WIDTHS.length; index += 1) {
+                candidate = (width / (3 + columns * (CELL_WIDTHS[index] + 1))) / advance;
+
+                if (candidate >= MIN_FONT) {
+                    prefix = CELL_WIDTHS[index];
+                    size = candidate;
+                    break;
+                }
+            }
+
+            if (!size) {
+                size = (width / (3 + columns * (prefix + 1))) / advance;
+            }
+        } else {
+            size = 9;
+        }
+
+        size = Math.max(3, Math.min(16, size));
+        current.prefix = prefix;
         current.fontSize = size;
         current.ui.pattern.style.setProperty('--pattern-font', size + 'px');
     }
@@ -564,10 +593,11 @@
 
         ui.rows.textContent = '';
         current.cells = [];
-        current.currentEl = null;
         for (index = 0; index < current.windowRows; index += 1) {
             line = document.createElement('div');
-            line.className = 'cover-pattern__row';
+            // The playhead is always the centre line; the rows around it
+            // change as the module plays.
+            line.className = 'cover-pattern__row' + (index === current.centre ? ' is-current' : '');
             line.appendChild(gutter());
             cells = [];
             for (channel = 0; channel < columns; channel += 1) {
@@ -598,34 +628,101 @@
         return element;
     }
 
+    function rowsInPattern(current, pattern) {
+        return patternData(current, pattern).rows.length;
+    }
+
+    // Moves up or down the order list from the playing row, skipping entries
+    // the module never plays, so neighbouring patterns fill the window around
+    // the stationary playhead.
+    function stepOrder(current, order, direction) {
+        var count = current.lib._openmpt_module_get_num_orders(current.module);
+        var next = order + direction;
+        var limit = 8;
+
+        while (next >= 0 && next < count && limit > 0) {
+            if (current.lib._openmpt_module_is_order_skip_entry(current.module, next)) {
+                next += direction;
+                limit -= 1;
+                continue;
+            }
+
+            return next;
+        }
+
+        return -1;
+    }
+
     function fillWindow(current, row) {
-        var data = current.patterns[current.patternIndex];
-        var start = Math.max(0, Math.min(row - current.centre, data.rows.length - current.windowRows));
+        var lib = current.lib;
+        var module = current.module;
+        var order = lib._openmpt_module_get_current_order(module);
+        var centre = current.centre;
         var index;
         var channel;
-        var patternRow;
         var line;
+        var targetOrder;
+        var targetPattern;
+        var targetRow;
+        var steps;
+        var data;
+        var cells;
 
         for (index = 0; index < current.windowRows; index += 1) {
-            patternRow = start + index;
+            targetOrder = order;
+            targetPattern = current.patternIndex;
+            targetRow = row + index - centre;
+
+            steps = 0;
+            while (targetPattern >= 0 && targetRow >= rowsInPattern(current, targetPattern) && steps < 8) {
+                targetRow -= rowsInPattern(current, targetPattern);
+                targetOrder = stepOrder(current, targetOrder, 1);
+                targetPattern = targetOrder < 0 ?
+                    -1 : lib._openmpt_module_get_order_pattern(module, targetOrder);
+                steps += 1;
+            }
+
+            steps = 0;
+            while (targetPattern >= 0 && targetRow < 0 && steps < 8) {
+                targetOrder = stepOrder(current, targetOrder, -1);
+                targetPattern = targetOrder < 0 ?
+                    -1 : lib._openmpt_module_get_order_pattern(module, targetOrder);
+
+                if (targetPattern >= 0) {
+                    targetRow += rowsInPattern(current, targetPattern);
+                }
+
+                steps += 1;
+            }
+
             line = current.cells[index];
-            line.number.textContent = patternRow >= data.rows.length ? '' : (patternRow < 10 ? '0' : '') + patternRow;
+
+            if (targetPattern < 0 || targetRow < 0) {
+                line.number.textContent = '';
+
+                for (channel = 0; channel < current.channels; channel += 1) {
+                    line.cells[channel].textContent = '';
+                }
+
+                continue;
+            }
+
+            data = patternData(current, targetPattern);
+            cells = data.rows[targetRow];
+
+            if (!cells) {
+                line.number.textContent = '';
+                for (channel = 0; channel < current.channels; channel += 1) {
+                    line.cells[channel].textContent = '';
+                }
+                continue;
+            }
+
+            line.number.textContent = (targetRow < 10 ? '0' : '') + targetRow;
 
             for (channel = 0; channel < current.channels; channel += 1) {
-                line.cells[channel].textContent = data.rows[patternRow] ?
-                    data.rows[patternRow][channel] : '';
+                line.cells[channel].textContent = (cells[channel] || '').slice(0, current.prefix);
             }
-        }
-
-        if (current.currentEl) {
-            current.currentEl.classList.remove('is-current');
-        }
-
-        line = current.cells[row - start];
-        current.currentEl = line ? line.element : null;
-
-        if (current.currentEl) {
-            current.currentEl.classList.add('is-current');
         }
 
         updateLabels(current, row);
