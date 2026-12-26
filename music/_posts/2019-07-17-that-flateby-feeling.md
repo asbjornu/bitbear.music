@@ -4,6 +4,7 @@ tags: [dance, newschool, melodic, breakbeat]
 media:
   length: '3:07'
   cover: that-flateby-feeling.jpg
+  format: XRNS
   channels: 55
   filesize: 8213546
   isrc: QZMHN2462053

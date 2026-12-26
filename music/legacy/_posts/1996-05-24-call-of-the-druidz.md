@@ -5,6 +5,7 @@ media:
   cover: call-of-the-druidz.jpg
   filesize: 280576
   format: S3M
+  channels: 8
 links:
   - https://demozoo.org/music/266818/
   - https://amp.dascene.net/module/168728

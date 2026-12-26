@@ -5,6 +5,7 @@ media:
   cover: beyond-fantasy.jpg
   filesize: 153600
   format: IT
+  channels: 20
   isrc: QZFP52531848
 links:
   - https://demozoo.org/music/266773/

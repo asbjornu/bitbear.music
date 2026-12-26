@@ -3,6 +3,7 @@ title: Acidic Sweat
 tags: [acid, techno, newschool]
 media:
   format: XRNS
+  channels: 61
   cover: acidic-sweat.jpg
 links:
   - https://demozoo.org/music/314201/

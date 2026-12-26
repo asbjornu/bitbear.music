@@ -5,6 +5,7 @@ published: false
 media:
   cover: bear-hugs-forever.jpg
   format: XRNS
+  channels: 68
 links:
   - https://demozoo.org/music/189839/
 ---

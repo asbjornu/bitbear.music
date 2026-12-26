@@ -4,6 +4,7 @@ tags: [dance, newschool, lyrics, vocal]
 published: false
 media:
   format: XRNS
+  channels: 65
   cover: pixel-perfect.jpg
 links:
   - https://demozoo.org/music/160488/
