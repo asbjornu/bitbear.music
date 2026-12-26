@@ -17,6 +17,28 @@
         '#c084fc', '#4ade80', '#fdba74', '#93c5fd', '#f9a8d4', '#a3e635'
     ];
 
+    function rgb(hex) {
+        var value = parseInt(hex.slice(1), 16);
+
+        return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+    }
+
+    // Lighter text colour, so channel text keeps contrast over its own bar.
+    function tint(hex, ratio) {
+        var parts = rgb(hex);
+        var r = Math.round(parts[0] + (255 - parts[0]) * ratio);
+        var g = Math.round(parts[1] + (255 - parts[1]) * ratio);
+        var b = Math.round(parts[2] + (255 - parts[2]) * ratio);
+
+        return 'rgb(' + r + ', ' + g + ', ' + b + ')';
+    }
+
+    function rgba(hex, alpha) {
+        var parts = rgb(hex);
+
+        return 'rgba(' + parts[0] + ', ' + parts[1] + ', ' + parts[2] + ', ' + alpha + ')';
+    }
+
     var context = null;
     var libPromise = null;
     var libScript = null;
@@ -175,6 +197,7 @@
         var meta = null;
         var channels = null;
         var viewport = null;
+        var meters = null;
         var rows = null;
 
         root.className = 'cover-audio';
@@ -191,9 +214,14 @@
             meta.className = 'cover-pattern__meta';
             channels.className = 'cover-pattern__channels';
             viewport.className = 'cover-pattern__viewport';
+            meters = document.createElement('div');
+            meters.className = 'cover-pattern__meters';
+            rows = document.createElement('div');
             rows.className = 'cover-pattern__rows';
             // A visualisation of the module, not readable content.
             pattern.setAttribute('aria-hidden', 'true');
+            meters.setAttribute('aria-hidden', 'true');
+            viewport.appendChild(meters);
             viewport.appendChild(rows);
             pattern.appendChild(meta);
             pattern.appendChild(channels);
@@ -221,7 +249,11 @@
         controls.appendChild(toggle);
         controls.appendChild(seek);
         controls.appendChild(time);
-        root.appendChild(canvas);
+
+        if (!withPattern) {
+            root.appendChild(canvas);
+        }
+
         root.appendChild(controls);
         media.appendChild(root);
 
@@ -235,6 +267,7 @@
             meta: meta,
             channels: channels,
             viewport: viewport,
+            meters: meters,
             rows: rows
         };
     }
@@ -298,6 +331,7 @@
             metaText: '',
             seeking: false,
             bars: [],
+            fills: [],
             fontSize: 0,
             windowRows: 0,
             centre: 0
@@ -586,9 +620,24 @@
         for (channel = 0; channel < columns; channel += 1) {
             cells = document.createElement('span');
             cells.className = 'cover-pattern__channel';
-            cells.style.color = PALETTE[channel % PALETTE.length];
+            cells.style.setProperty('--track-text', tint(PALETTE[channel % PALETTE.length], 0.55));
             cells.textContent = current.labels[channel] || '';
             ui.channels.appendChild(cells);
+        }
+
+        ui.meters.textContent = '';
+        ui.meters.appendChild(gutter());
+        current.fills = [];
+        for (channel = 0; channel < columns; channel += 1) {
+            var meter = document.createElement('div');
+            var fill = document.createElement('div');
+
+            meter.className = 'cover-pattern__meter';
+            fill.className = 'cover-pattern__meter-fill';
+            fill.style.setProperty('--track-fill', rgba(PALETTE[channel % PALETTE.length], 0.32));
+            meter.appendChild(fill);
+            ui.meters.appendChild(meter);
+            current.fills.push(fill);
         }
 
         ui.rows.textContent = '';
@@ -603,7 +652,7 @@
             for (channel = 0; channel < columns; channel += 1) {
                 var cell = document.createElement('span');
                 cell.className = 'cover-pattern__cell';
-                cell.style.color = PALETTE[channel % PALETTE.length];
+                cell.style.setProperty('--track-text', tint(PALETTE[channel % PALETTE.length], 0.55));
                 line.appendChild(cell);
                 cells.push(cell);
             }
@@ -617,7 +666,6 @@
         }
 
         fillWindow(current, row);
-        measureMeters(current);
     }
 
     function gutter() {
@@ -821,18 +869,43 @@
         }
     }
 
+    function vu(current, channel) {
+        return Math.min(1, Math.max(
+            0,
+            current.lib._openmpt_module_get_current_channel_vu_left(current.module, channel),
+            current.lib._openmpt_module_get_current_channel_vu_right(current.module, channel)
+        ));
+    }
+
     function drawMeters(current) {
         var canvas = current.ui.canvas;
-        var width = canvas.clientWidth;
-        var height = canvas.clientHeight;
-        var ratio = window.devicePixelRatio || 1;
-        var context2d = canvas.getContext('2d');
+        var width;
+        var height;
+        var ratio;
+        var context2d;
         var index;
         var bar;
         var barWidth;
         var level;
 
-        if (!width || !height || !context2d || !current.module) {
+        if (!current.module) {
+            return;
+        }
+
+        if (current.ui.meters) {
+            for (index = 0; index < current.fills.length; index += 1) {
+                current.fills[index].style.transform = 'scaleY(' + vu(current, index).toFixed(3) + ')';
+            }
+
+            return;
+        }
+
+        width = canvas.clientWidth;
+        height = canvas.clientHeight;
+        ratio = window.devicePixelRatio || 1;
+        context2d = canvas.getContext('2d');
+
+        if (!width || !height || !context2d) {
             return;
         }
 
@@ -850,11 +923,7 @@
 
         for (index = 0; index < current.bars.length && index < current.channels; index += 1) {
             bar = current.bars[index];
-            level = Math.max(
-                current.lib._openmpt_module_get_current_channel_vu_left(current.module, index),
-                current.lib._openmpt_module_get_current_channel_vu_right(current.module, index)
-            );
-            level = Math.min(1, Math.max(0, level));
+            level = vu(current, index);
 
             if (level < 0.005) {
                 continue;

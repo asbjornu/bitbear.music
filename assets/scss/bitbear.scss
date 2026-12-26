@@ -1686,6 +1686,7 @@ main {
         flex: 1 1 0;
         min-width: 0;
         overflow: hidden;
+        color: var(--track-text, #d9d2ff);
         font-size: max(6px, .8em);
         font-weight: 600;
         text-overflow: ellipsis;
@@ -1702,6 +1703,39 @@ main {
         overflow: hidden;
     }
 
+    // One translucent volume bar per channel, behind the pattern text and
+    // spanning the track's full height at 100 % volume.
+    &__meters {
+        position: absolute;
+        inset: 0;
+        z-index: 0;
+        display: flex;
+        align-items: stretch;
+        pointer-events: none;
+    }
+
+    &__meter {
+        display: flex;
+        flex: 1 1 0;
+        align-items: flex-end;
+        justify-content: center;
+        min-width: 0;
+    }
+
+    &__meter-fill {
+        width: 84%;
+        height: 100%;
+        border-radius: 3px 3px 0 0;
+        background-color: var(--track-fill, rgba(167, 139, 250, .32));
+        transform: scaleY(0);
+        transform-origin: bottom;
+    }
+
+    &__rows {
+        position: relative;
+        z-index: 1;
+    }
+
     &__row {
         display: flex;
         align-items: baseline;
@@ -1713,10 +1747,15 @@ main {
         }
     }
 
+    &__row.is-current .cover-pattern__cell {
+        color: #fff;
+    }
+
     &__cell {
         flex: 1 1 0;
         min-width: 0;
         overflow: hidden;
+        color: var(--track-text, #d9d2ff);
         white-space: pre;
     }
 }
