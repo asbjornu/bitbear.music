@@ -5,6 +5,7 @@ media:
   cover: 3rd-floor.jpg
   filesize: 392192
   format: IT
+  channels: 30
   isrc: QZYB32524211
 links:
   - https://demozoo.org/music/266798/

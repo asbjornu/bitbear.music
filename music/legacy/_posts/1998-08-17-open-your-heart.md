@@ -4,6 +4,7 @@ tags: [pop, oldskool]
 media:
   cover: beyond-fantasy.jpg
   format: IT
+  channels: 28
   isrc: QZTH92518817
 links:
   - https://demozoo.org/music/266785/

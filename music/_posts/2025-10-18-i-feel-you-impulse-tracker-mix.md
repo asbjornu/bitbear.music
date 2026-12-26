@@ -4,6 +4,7 @@ tags: [oldskool, synth-pop, synthwave]
 media:
   length: '3:38'
   cover: i-feel-you-impulse-tracker-mix.jpg
+  channels: 41
 links:
   - https://demozoo.org/music/378972/
   - https://soundcloud.com/bitbear/i-feel-you-impulse-tracker-mix

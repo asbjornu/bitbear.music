@@ -5,6 +5,7 @@ media:
   cover: hospitality-madness.jpg
   filesize: 140288
   format: S3M
+  channels: 16
 links:
   - https://demozoo.org/music/266817/
   - https://amp.dascene.net/module/168721

@@ -5,6 +5,7 @@ media:
   cover: kalle-ks-dillemma.jpg
   filesize: 324608
   format: IT
+  channels: 20
 links:
   - https://demozoo.org/music/266816/
   - https://amp.dascene.net/module/168753
