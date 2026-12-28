@@ -5,6 +5,7 @@ name: test
 # limited to them don't need a full test/build run.
 on:
   push:
+    branches: [main]
     paths-ignore: &non_build_paths
       - AGENTS.md
       - readme.md
