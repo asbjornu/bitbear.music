@@ -1,51 +1,40 @@
 ---
 name: rubocop-plugins-cleanup
-description: Use when running or fixing bundle exec rubocop -A violations in _plugins/**/*.rb — house rules for Lint/MissingSuper on in-memory Jekyll::Page subclasses and for resolving Metrics/* cop violations without raising limits in .rubocop.yml.
+description: Use when running or fixing bundle exec rubocop -A violations in _plugins/**/*.rb — house rules for Lint/MissingSuper on in-memory Jekyll::Page subclasses and Metrics/* violations without raising limits in .rubocop.yml.
 ---
 
 # Rubocop cleanup for `_plugins`
 
-## When to run this
-
 Run `bundle exec rubocop -A` before considering any `_plugins/**/*.rb` change
-done. This is **not** covered by `rake spec` or `rake build` — those tasks
-will pass even with outstanding Rubocop violations, so don't rely on them as
-a signal here.
+done — `rake spec` and `rake build` pass even with Rubocop violations.
 
-## `Lint/MissingSuper` on in-memory page subclasses
+## Lint/MissingSuper on in-memory pages
 
-In-memory `Jekyll::Page` subclasses that have no backing file on disk (e.g.
-`TagPage`, `FormatPage`) legitimately skip calling `super` in `initialize`,
-because the standard `Jekyll::Page#initialize` expects a real file to read.
-
-For these, disable the cop locally with a comment explaining why, rather
-than fabricating a fake file path just to satisfy `super`:
+In-memory `Jekyll::Page` subclasses with no backing file (e.g. `TagPage`,
+`FormatPage`) skip calling `super` in `initialize` because
+`Jekyll::Page#initialize` expects to read a real file. Disable the cop locally
+with a reason instead of fabricating a file path:
 
 ```ruby
 class TagPage < Jekyll::Page
-  # rubocop:disable Lint/MissingSuper -- no backing file to read; this page
-  # is generated entirely in memory.
+  # No backing file to read; this page is generated in memory.
+  # rubocop:disable-next Lint/MissingSuper
   def initialize(site, tag)
     ...
   end
-  # rubocop:enable Lint/MissingSuper
 end
 ```
 
-## `Metrics/*` violations
+## Metrics/* violations
 
-Fix `Metrics/*` cop violations (`MethodLength`, `ClassLength`,
-`ModuleLength`, `AbcSize`, etc.) by **refactoring**, not by raising the limit
-in `.rubocop.yml`:
+Fix `Metrics/*` violations (`MethodLength`, `ClassLength`, `ModuleLength`,
+`AbcSize`, etc.) by refactoring, not by raising limits in `.rubocop.yml`:
 
-- Extract private helper methods for distinct steps within a long method.
-- Replace long `case`/`if` chains with data-driven lookup tables (a `Hash`
-  constant mapping input to behavior/value) where the branches are really
-  just data.
-- If a whole module is oversized (`Metrics/ModuleLength`), prefer **splitting
-  it into focused files under its own directory** (e.g.
-  `lib/foo/bar.rb`, `lib/foo/baz.rb` under a `Foo` namespace) over bumping
-  the `ModuleLength` limit in `.rubocop.yml`.
+- Extract private helper methods for distinct steps in long methods.
+- Replace long `case`/`if` chains with data-driven lookup tables where branches
+  are just data.
+- Split an oversized module into focused files under its own directory (e.g.
+  `lib/foo/bar.rb`, `lib/foo/baz.rb` under `Foo`) rather than raising
+  `Metrics/ModuleLength`.
 
-Only touch `.rubocop.yml` limits as an absolute last resort, and never as the
-first fix attempted for a new violation.
+Touch `.rubocop.yml` limits only as an absolute last resort, never first.
