@@ -2,11 +2,10 @@
 
 Guidance for AI agents working in this repository.
 
-## 1. Environment setup (do this first, every session)
+## Environment setup
 
-The shell's default PATH excludes Homebrew. Its prefix depends on the Mac's
-CPU — `/opt/homebrew` on Apple Silicon, `/usr/local` on Intel. Export it
-before any git, gpg, or Ruby command:
+The shell's default PATH excludes Homebrew. Export Homebrew, Ruby 4 and a
+UTF-8 locale before any git, gpg, Ruby or Node command:
 
 ```sh
 BREW_PREFIX="/usr/local"; [ "$(uname -m)" = "arm64" ] && BREW_PREFIX="/opt/homebrew"
@@ -14,117 +13,69 @@ export PATH="$BREW_PREFIX/bin:$BREW_PREFIX/opt/ruby/bin:$PATH"
 export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
 ```
 
-The `LANG`/`LC_ALL` exports matter: the harness shell defaults to the `C`
-locale (Ruby's default external encoding is US-ASCII), which makes Jekyll
+The locale matters: Ruby defaults to US-ASCII under `C`, which makes Jekyll
 abort with `invalid byte sequence in US-ASCII` while scanning posts.
 
-Verify: `ruby --version` (must be `4.x`, not the system `/usr/bin/ruby`
-2.6.10), `git lfs version` (`3.x`), `gpg --list-secret-keys --keyid-format LONG`
-(must show key `C3D5E883`).
+Verify: `ruby --version` (`4.x`), `git lfs version` (`3.x`), and
+`gpg --list-secret-keys --keyid-format LONG` (key `C3D5E883`).
 
-## 2. Always work in a Git worktree — never in the primary checkout
+## Worktree rule
 
-`/Users/bitbear/Dev/bitbear.music` may be in use by other concurrent agent
-sessions. Before making any change, create your own worktree and branch:
+`/Users/bitbear/Dev/bitbear.music` may be in use by other sessions. Before
+editing anything, create your own worktree and branch:
 
 ```sh
 git worktree add ../bitbear.music-<agent-name> -b <agent-name>/work
 ```
 
-Do all edits, builds, and commits inside that worktree. **Never write to,
-`git checkout --`, `git apply`, or otherwise modify files in
-`/Users/bitbear/Dev/bitbear.music` itself, and never commit there** — not
-even temporarily "to verify," and not even if you plan to move the change
-to a worktree afterwards. If you find you've done this by mistake, undo it
-immediately (e.g. `git checkout -- <file>` in the primary checkout) and
-redo the work in a worktree from scratch. Only remove the worktree
-(`git worktree remove ../bitbear.music-<agent-name>`) after the commit
-described in §9 is done, and only leave `main` in the primary checkout
-untouched unless the user has explicitly approved merging/pushing there.
+Do all edits, builds and commits inside that worktree. Never modify or commit
+in the primary checkout; if you do so by mistake, undo it there and redo the
+work in a worktree. Remove your worktree only after the commit in "Before
+finishing" is done. Never merge, push or change `main` in the primary checkout
+unless the user explicitly approves it.
 
-Notes:
-- `.git` (incl. the LFS object cache) is shared across worktrees; `node_modules`
-  is not — either let `npm ci` run per worktree or symlink one in from
-  `/Users/bitbear/Dev/bitbear.music/node_modules`.
-- When previewing (§4), serve each worktree on its own free port.
+`.git` (including the LFS cache) is shared across worktrees; `node_modules` is
+not — run `npm ci` per worktree or symlink the primary checkout's
+`node_modules`.
 
-## 3. Ruby & Jekyll
+## Skills
 
-- Build like CI: `bundle exec rake build`. Also: `rake spec`, `rake htmlproofer`,
-  `rake clean`.
-- For the full build/test/troubleshooting workflow (stale `_site`, worktree
-  setup, Tidy prettification), use the `jekyll-build-verify` skill.
+Load the relevant skill before working in its area:
 
-## 4. Preview build-affecting changes in a server
+- `jekyll-build-verify` — build/test commands (`rake build`, `spec`,
+  `htmlproofer`, `clean`), preview server and stale `_site` troubleshooting.
+- `music-post-authoring` — sourcing, front-matter, scener aliases, tags/formats
+  and JSON-LD rules for posts under `music/_posts`.
+- `music-metadata-verification` — verify ISRC, title and length against
+  Tidal/Deezer with the bundled checker.
+- `cover-art-workflow` — covers, `@2x` twins, `rake covers:*` and auto-generation.
+- `rubocop-plugins-cleanup` — house rules for `bundle exec rubocop -A` fixes in
+  `_plugins/**/*.rb`.
+- `rewrite-history` — squash a branch's commits into clean logical commits.
 
-Any change that alters the rendered site — posts under `music/_posts`, pages,
-`_layouts`, `_includes`, `assets/**`, `_data`, `_plugins/**`, `_config.yml` —
-must be checked in a browser, not just by a passing build. Start (or keep) a
-Jekyll server on an unused port and hand the user the URL.
+## Always-on rules
 
-Changes that never reach rendered output — `AGENTS.md`, `readme.md`, `spec/**`,
-`.agents/skills/**`, `.github/**`, `Rakefile`, `Gemfile*`, `package*.json` —
-need no preview. Say why in one line; don't spin up a server for them.
+- Rendered site changes (posts, pages, `_layouts`, `_includes`, `assets/**`,
+  `_data`, `_plugins/**`, `_config.yml`) must be checked in a browser via a
+  Jekyll server on a free port; share the deepest affected URL. Non-rendered
+  changes (`AGENTS.md`, `readme.md`, `spec/**`, `.agents/skills/**`,
+  `.github/**`, `Rakefile`, `Gemfile*`, `package*.json`) need no preview — say
+  why in one line. See `jekyll-build-verify` for the server workflow.
+- Pico CSS is classless: style semantic HTML, not utility classes. Never
+  override Pico components; rescope greedy selectors (bare `header`, `footer`,
+  `main h1-h6`/`p`). Keep `spec/style_spec.rb` in sync with token/module changes.
+- Run `bundle exec rubocop -A` before considering `_plugins/**/*.rb` changes
+  done (not covered by specs/build); see `rubocop-plugins-cleanup`.
+- Commit conventions: header ≤50 chars, plain text; put the full sentence in
+  the body if it doesn't fit. Body wrapped at 72 chars, backtick code refs in
+  the body only. Correct an earlier branch commit with
+  `git commit --fixup=<sha>` and squash it into the original (see
+  `rewrite-history`); make a new commit for new/separate content, even in the
+  same file. Always sign with `git commit -S` (key `C3D5E883`).
 
-```sh
-# Ask the OS for a free port, then serve on it.
-PORT=$(ruby -rsocket -e 's = TCPServer.new("127.0.0.1", 0); puts s.addr[1]; s.close')
-bundle exec jekyll serve --host 127.0.0.1 --port "$PORT"
-```
+## Before finishing
 
-- Always pass an explicit `--port` and never rely on the default `4000` — other
-  sessions serve their own worktrees concurrently. Never kill or reuse a server
-  you did not start.
-- Report the full URL, pointing at the deepest affected path, e.g.
-  `http://127.0.0.1:51234/music/2024/01/05/some-track/` — not just "the build
-  passed".
-- Start the server *after* `rake build` / `rake spec` / `rake htmlproofer`, as
-  the running server owns `_site`; stop it first if you need a clean rebuild.
-- Leave it running once you are done unless the user asks otherwise. If it
-  dies (or the worktree was recreated), restart it on a fresh port and share
-  the new URL.
-
-## 5. Rubocop
-
-- Run `bundle exec rubocop -A` before considering `_plugins/**/*.rb` work
-  done — it isn't covered by `rake spec` or `rake build`. For house rules on
-  fixing violations (`Lint/MissingSuper`, `Metrics/*`), use the
-  `rubocop-plugins-cleanup` skill.
-
-## 6. Node.js & Pico CSS
-
-- Pico CSS runs in classless mode — style semantic HTML, not utility classes.
-  Sass config lives in `_config.yml` / `assets/scss/bitbear.scss`
-  (keep `spec/style_spec.rb` in sync with token/module changes).
-- Never override Pico's own component styles (e.g. modal `dialog`/`article`).
-  If Pico's output looks distorted, the cause is almost always this site's own
-  greedy selectors (bare `header`, `footer`, `main h1-h6`/`p`) — rescope them
-  to be more specific instead of layering overrides on Pico.
-- For cover art (generation, `@2x` pairing, auto-generation fallback), use
-  the `cover-art-workflow` skill.
-
-## 7. Content authoring (music posts)
-
-For sourcing rules, scener alias links, front-matter conventions, genre/format
-pages, and JSON-LD gotchas when adding or editing a post under `music/_posts`,
-use the `music-post-authoring` skill.
-
-## 8. Commit conventions
-
-- Header ≤50 chars, plain text, no cropping — if it wouldn't fit, put the
-  full sentence as the first line of the body instead. Body wrapped at 72
-  chars; backtick code references in the body only.
-- Amend a commit already made earlier in this branch when correcting it;
-  make a new commit for new/separate content, even in the same file.
-- Always `git commit -S` (signing key `C3D5E883`).
-
-## 9. Before finishing
-
-Verify (`rake build`/`rake spec`/`rake htmlproofer` etc., as relevant) inside
-the worktree, then commit there once verification passes — do not leave
-verified work uncommitted. After committing, `git fetch origin main && git
-rebase origin/main` in the worktree. Never merge, push, or apply the change
-to `main` in the primary checkout unless the user explicitly approves it.
-
-When you report back, include the preview URL if the change affects rendered
-output (§4).
+Verify inside the worktree (`rake spec`/`rake build`/`rake htmlproofer` etc. as
+relevant), commit there once it passes, then run
+`git fetch origin main && git rebase origin/main`. Include the preview URL if
+the change affects rendered output.
