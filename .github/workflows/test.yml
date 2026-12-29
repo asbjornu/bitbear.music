@@ -17,6 +17,7 @@ on:
       - .editorconfig
       - .gitattributes
       - .gitignore
+      - .agents/**
   pull_request:
     paths-ignore: *non_build_paths
 

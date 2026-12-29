@@ -14,8 +14,22 @@ name: "CodeQL Advanced"
 on:
   push:
     branches: [ "main" ]
+    # Documentation changes don't affect the analyzed languages.
+    paths-ignore: &non_code_paths
+      - AGENTS.md
+      - readme.md
+      - README.md
+      - CODE_OF_CONDUCT.md
+      - LICENSE
+      - LICENSE-CONTENT
+      - LICENSE.txt
+      - .editorconfig
+      - .gitattributes
+      - .gitignore
+      - .agents/**
   pull_request:
     branches: [ "main" ]
+    paths-ignore: *non_code_paths
   schedule:
     - cron: '42 9 * * 2'
 
