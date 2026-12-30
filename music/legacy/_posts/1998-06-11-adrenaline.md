@@ -3,10 +3,11 @@ title: Adrenaline
 tags: [techno, oldskool]
 media:
   cover: beyond-fantasy.jpg
-  filesize: 210944
+  filesize: 264639
   format: IT
   channels: 18
   isrc: QT6Y22559339
+  module: poc_adrenaline.it
 links:
   - https://demozoo.org/music/266769/
   - https://power-of-creation.bandcamp.com/track/adrenaline
