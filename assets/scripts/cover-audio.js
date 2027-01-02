@@ -43,12 +43,34 @@
     var libPromise = null;
     var libScript = null;
     var runtimeReady = false;
+    var engine = null;
+    var enginePromise = null;
     var session = null;
     var pendingFocusSession = null;
     var pendingFocusOrigin = null;
     var focusListener = null;
     var utf8 = new TextDecoder('utf-8');
     var latin1 = new TextDecoder('windows-1252');
+
+    // AudioWorkletGlobalScope has no performance, crypto or network APIs, and
+    // libopenmpt.js expects a few of them during startup. The loader prelude
+    // runs before the generated libopenmpt.js and processor source in the same
+    // worklet module; wasm and module bytes are supplied through the port.
+    var WORKLET_PRELUDE = [
+        'var performance = { now: function () { return (typeof currentTime === "number" ? currentTime : Date.now() / 1000) * 1000; } };',
+        'var crypto = { getRandomValues: function (view) { var bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength); for (var i = 0; i < bytes.length; i += 1) { bytes[i] = Math.floor(Math.random() * 256); } return view; } };',
+        'var workletWasmImports = null;',
+        'var workletRuntimeResolve;',
+        'var workletRuntimeReady = new Promise(function (resolve) { workletRuntimeResolve = resolve; });',
+        'var workletRuntimeError = null;',
+        'var libopenmpt = {',
+        '    instantiateWasm: function (imports, callback) { workletWasmImports = { imports: imports, callback: callback }; return {}; },',
+        '    onRuntimeInitialized: function () { workletRuntimeResolve(true); },',
+        '    onAbort: function (reason) { workletRuntimeError = "libopenmpt aborted" + (reason ? ": " + reason : ""); workletRuntimeResolve(true); },',
+        '    print: function () {},',
+        '    printErr: function () {}',
+        '};'
+    ].join('\n');
 
     function readString(lib, pointer) {
         var heap = lib.HEAPU8;
@@ -214,6 +236,201 @@
         });
     }
 
+    function fetchSource(url) {
+        return window.fetch(url).then(function (response) {
+            if (!response.ok) {
+                throw new Error('Could not load ' + url + ' (' + response.status + ')');
+            }
+
+            return response;
+        });
+    }
+
+    function initializeEngine() {
+        var ctx = audioContext();
+
+        if (!ctx.audioWorklet || !window.AudioWorkletNode) {
+            return Promise.reject(new Error('AudioWorklet is not supported'));
+        }
+
+        return Promise.all([
+            fetchSource(base + 'libopenmpt/libopenmpt.js').then(function (response) {
+                return response.text();
+            }),
+            fetchSource(base + 'cover-audio-worklet.js').then(function (response) {
+                return response.text();
+            }),
+            fetchSource(base + 'libopenmpt/libopenmpt.wasm').then(function (response) {
+                return response.arrayBuffer();
+            })
+        ]).then(function (results) {
+            var source = [
+                WORKLET_PRELUDE,
+                results[0],
+                results[1]
+            ].join('\n');
+            var url = URL.createObjectURL(new Blob([source], {
+                type: 'application/javascript'
+            }));
+
+            return ctx.audioWorklet.addModule(url).then(function () {
+                URL.revokeObjectURL(url);
+
+                var node = new AudioWorkletNode(ctx, 'cover-audio', {
+                    numberOfInputs: 0,
+                    numberOfOutputs: 1,
+                    outputChannelCount: [2]
+                });
+
+                engine = {
+                    ctx: ctx,
+                    node: node,
+                    wasm: results[2],
+                    token: 0,
+                    pending: null
+                };
+                node.port.onmessage = onEngineMessage;
+                // The node must be in the graph for its processor to start.
+                // suspendAudio() suspends the context whenever playback is
+                // idle, so silence callbacks do not keep running after pause,
+                // track end or closing the dialog.
+                node.connect(ctx.destination);
+
+                return engine;
+            }, function (error) {
+                URL.revokeObjectURL(url);
+                throw error;
+            });
+        });
+    }
+
+    function ensureEngine() {
+        if (!enginePromise) {
+            enginePromise = initializeEngine().catch(function (error) {
+                enginePromise = null;
+                throw error;
+            });
+        }
+
+        return enginePromise;
+    }
+
+    function sendEngine(current, message) {
+        if (current.engine && current.engine.node && current.token) {
+            current.engine.node.port.postMessage(message);
+        }
+    }
+
+    function sendTransport(current, message) {
+        current.generation += 1;
+        message.generation = current.generation;
+        sendEngine(current, message);
+    }
+
+    function suspendAudio(current) {
+        var suspended;
+
+        if (current.ctx && current.ctx.state === 'running') {
+            suspended = current.ctx.suspend();
+
+            if (suspended && typeof suspended.catch === 'function') {
+                suspended.catch(function () {});
+            }
+        }
+    }
+
+    function loadEngineModule(current, bytes) {
+        var engineRef = current.engine;
+        var token = engineRef.token + 1;
+        var wasm = engineRef.wasm.slice(0);
+        var module = bytes.slice().buffer;
+        var previous = engineRef.pending;
+
+        engineRef.token = token;
+        current.token = token;
+
+        if (previous) {
+            engineRef.pending = null;
+            previous.reject(new Error('Playback was interrupted'));
+        }
+
+        return new Promise(function (resolve, reject) {
+            engineRef.pending = {
+                token: token,
+                resolve: resolve,
+                reject: reject
+            };
+            engineRef.node.port.postMessage({
+                type: 'load',
+                token: token,
+                wasm: wasm,
+                module: module
+            }, [wasm, module]);
+        });
+    }
+
+    function onEngineMessage(event) {
+        var data = event.data;
+        var pending;
+
+        if (!data) {
+            return;
+        }
+
+        if (data.type === 'loaded') {
+            if (engine && engine.pending && engine.pending.token === data.token) {
+                pending = engine.pending;
+                engine.pending = null;
+                pending.resolve();
+            }
+
+            return;
+        }
+
+        if (data.type === 'error') {
+            if (engine && engine.pending && engine.pending.token === data.token) {
+                pending = engine.pending;
+                engine.pending = null;
+                pending.reject(new Error(data.error || 'libopenmpt failed'));
+
+                return;
+            }
+
+            if (session && session.token === data.token) {
+                fail(session);
+            }
+
+            return;
+        }
+
+        if (!session || session.token !== data.token) {
+            return;
+        }
+
+        if (data.type === 'state') {
+            if (data.generation !== session.generation) {
+                return;
+            }
+
+            session.audio = data;
+
+            if (session.seekPending && data.seekId === session.seekId) {
+                session.seekPending = false;
+                session.seeking = false;
+            }
+
+            if (!session.playing && session.render) {
+                session.render(true);
+            }
+        } else if (data.type === 'ended') {
+            if (data.generation !== session.generation) {
+                return;
+            }
+
+            finish(session);
+        }
+    }
+
     function clock(seconds) {
         var total = Math.floor(seconds || 0);
         var minutes = Math.floor(total / 60);
@@ -370,48 +587,21 @@
         }
     }
 
-    function cancelEnd(current) {
-        if (current.endTimer) {
-            window.clearTimeout(current.endTimer);
-            current.endTimer = 0;
-        }
-
-        current.ending = false;
-        current.endAt = 0;
-    }
-
-    function checkEnd(current) {
-        var ctx = current.ctx;
-        var remaining;
-
-        current.endTimer = 0;
-
-        if (session !== current || !current.playing || !current.ending) {
-            return;
-        }
-
-        remaining = current.endAt - ctx.currentTime;
-
-        // Wall-clock timers keep running while an AudioContext is suspended,
-        // but queued audio has not played yet. Wait for the context clock to
-        // reach the end of the queued buffer, rescheduling this cancellable
-        // timer until it does.
-        if (ctx.state !== 'running' || remaining > 0) {
-            current.endTimer = window.setTimeout(function () {
-                checkEnd(current);
-            }, ctx.state === 'running' ? Math.max(10, Math.ceil(remaining * 1000) + 10) : 50);
-            return;
-        }
-
-        finish(current);
-    }
-
     function cleanup(current) {
-        cancelEnd(current);
+        var pending;
 
-        if (current.processor) {
-            current.processor.disconnect();
-            current.processor.onaudioprocess = null;
+        if (current.engine && current.token) {
+            if (current.engine.pending && current.engine.pending.token === current.token) {
+                pending = current.engine.pending;
+                current.engine.pending = null;
+                pending.reject(new Error('Playback stopped'));
+            }
+
+            current.engine.node.port.postMessage({
+                type: 'unload',
+                token: current.token
+            });
+            current.token = 0;
         }
 
         if (current.lib) {
@@ -419,21 +609,31 @@
                 current.lib._openmpt_module_destroy(current.module);
             }
 
-            if (current.left) {
-                current.lib._free(current.left);
-                current.left = 0;
-            }
-
-            if (current.right) {
-                current.lib._free(current.right);
-                current.right = 0;
-            }
-
             current.lib = null;
         }
 
-        current.processor = null;
+        suspendAudio(current);
         current.module = null;
+        current.started = false;
+    }
+
+    function fail(current) {
+        if (!current || current.failed) {
+            return;
+        }
+
+        window.cancelAnimationFrame(current.frame);
+        current.playing = false;
+        current.seeking = false;
+        cleanup(current);
+        current.failed = true;
+        current.ui.root.classList.add('is-failed');
+        current.ui.toggle.disabled = false;
+        current.ui.toggle.setAttribute('data-state', 'failed');
+        current.ui.toggle.textContent = 'Retry';
+        current.ui.toggle.setAttribute('aria-label', 'Retry playing \u201c' + current.title + '\u201d');
+        current.ui.time.textContent = 'Playback failed';
+        notify(current);
     }
 
     function stop() {
@@ -481,9 +681,21 @@
             currentRowElement: null,
             metaText: '',
             seeking: false,
-            ending: false,
-            endTimer: 0,
-            endAt: 0,
+            seekPending: false,
+            seekId: 0,
+            audio: {
+                order: 0,
+                pattern: 0,
+                row: 0,
+                position: 0,
+                bpm: 0,
+                vu: []
+            },
+            engine: null,
+            token: 0,
+            generation: 0,
+            started: false,
+            failed: false,
             bars: [],
             fills: [],
             fontSize: 0,
@@ -493,9 +705,7 @@
             lastSeekValue: '',
             lastMeterTime: 0,
             initialSpeed: 6,
-            initialTempo: 125,
-            left: 0,
-            right: 0
+            initialTempo: 125
         };
 
         session = current;
@@ -525,7 +735,7 @@
             }
 
             return response.arrayBuffer();
-        })])
+        }), ensureEngine()])
             .then(function (results) {
                 if (session !== current) {
                     return;
@@ -544,31 +754,29 @@
                     throw new Error('libopenmpt could not read the module');
                 }
 
-                start(current);
+                current.engine = results[2];
+
+                return loadEngineModule(current, bytes).then(function () {
+                    if (session !== current) {
+                        return;
+                    }
+
+                    start(current);
+                });
             })
             .catch(function () {
                 if (session !== current) {
                     return;
                 }
 
-                cleanup(current);
-                current.failed = true;
-                current.ui.root.classList.add('is-failed');
-                current.ui.toggle.disabled = false;
-                current.ui.toggle.setAttribute('data-state', 'failed');
-                current.ui.toggle.textContent = 'Retry';
-                current.ui.toggle.setAttribute('aria-label', 'Retry playing \u201c' + title + '\u201d');
-                current.ui.time.textContent = 'Playback failed';
-                notify(current);
+                fail(current);
             });
     }
 
     function start(current) {
         var lib = current.lib;
-        var ctx = current.ctx;
         var ui = current.ui;
         var module = current.module;
-        var processor = ctx.createScriptProcessor(4096, 0, 2);
 
         current.duration = lib._openmpt_module_get_duration_seconds(module);
         current.channels = lib._openmpt_module_get_num_channels(module);
@@ -576,58 +784,19 @@
             lib._openmpt_module_get_current_speed(module) : 6;
         current.initialTempo = lib._openmpt_module_get_current_tempo2 ?
             lib._openmpt_module_get_current_tempo2(module) : 125;
-        current.processor = processor;
+        current.audio = {
+            order: lib._openmpt_module_get_current_order(module),
+            pattern: lib._openmpt_module_get_current_pattern(module),
+            row: lib._openmpt_module_get_current_row(module),
+            position: lib._openmpt_module_get_position_seconds(module),
+            bpm: lib._openmpt_module_get_current_estimated_bpm(module),
+            vu: []
+        };
 
         if (!ui.pattern) {
             // The inline player has no pattern columns to align to.
             measureMeters(current);
         }
-        current.left = lib._malloc(16384);
-        current.right = lib._malloc(16384);
-
-        processor.onaudioprocess = function (event) {
-            var left = event.outputBuffer.getChannelData(0);
-            var right = event.outputBuffer.getChannelData(1);
-            var frames = lib._openmpt_module_read_float_stereo(
-                module,
-                ctx.sampleRate,
-                left.length,
-                current.left,
-                current.right
-            );
-            var i;
-
-            if (current.ending) {
-                for (i = 0; i < left.length; i += 1) {
-                    left[i] = 0;
-                    right[i] = 0;
-                }
-
-                return;
-            }
-
-            left.set(lib.HEAPF32.subarray(current.left / 4, current.left / 4 + frames));
-            right.set(lib.HEAPF32.subarray(current.right / 4, current.right / 4 + frames));
-
-            for (i = frames; i < left.length; i += 1) {
-                left[i] = 0;
-                right[i] = 0;
-            }
-
-            if (frames < left.length) {
-                // Let this last (part-silent) buffer play out before tearing
-                // the node down, otherwise the tail is cut off. The buffer is
-                // scheduled at playbackTime, which can be ahead of currentTime
-                // when audio is queued; finish on the audio clock, not wall
-                // clock, so a suspended context cannot cut it short.
-                current.ending = true;
-                current.endAt = Math.max(
-                    event.playbackTime || ctx.currentTime,
-                    ctx.currentTime
-                ) + left.length / ctx.sampleRate + 0.03;
-                checkEnd(current);
-            }
-        };
 
         ui.seek.disabled = false;
         ui.seek.addEventListener('pointercancel', function () {
@@ -641,27 +810,33 @@
             ui.seek.setAttribute('aria-valuetext', current.lastTimeText);
         });
         ui.seek.addEventListener('change', function () {
-            cancelEnd(current);
-            lib._openmpt_module_set_position_seconds(module, (ui.seek.value / 1000) * current.duration);
-            current.seeking = false;
+            current.seeking = true;
+            current.seekPending = true;
+            current.seekId += 1;
+            sendTransport(current, {
+                type: 'seek',
+                token: current.token,
+                seconds: (ui.seek.value / 1000) * current.duration,
+                seekId: current.seekId,
+                playing: current.playing
+            });
             // Rebuild channel instruments by replaying the song's executed
-            // playback path up to the seek target, and draw the new position
-            // straight away (the loop is stopped while paused).
+            // playback path up to the seek target. The worklet's state reply
+            // clears seeking and redraws once the new position is ready.
             current.flow = null;
             current.lastTimeText = '';
             current.lastSeekValue = '';
-            current.render(true);
         });
 
         current.render = function (force) {
-            var position = lib._openmpt_module_get_position_seconds(module);
+            var position = current.audio ? current.audio.position : 0;
             var now = window.performance && window.performance.now ?
                 window.performance.now() : Date.now();
             var timeText;
             var seekText;
 
             // The meters do not need 60 fps updates; trimming them keeps the
-            // main thread free for the audio callback.
+            // tracker repaint cheap.
             if (!current.playing || force || now - current.lastMeterTime >= 30) {
                 current.lastMeterTime = now;
                 drawMeters(current);
@@ -696,6 +871,7 @@
         };
 
         ui.toggle.disabled = false;
+        current.started = true;
         resume(current);
     }
 
@@ -850,7 +1026,7 @@
         var fillColors = [];
 
         if (order === undefined || order < 0) {
-            order = current.lib._openmpt_module_get_current_order(current.module);
+            order = current.audio ? current.audio.order : 0;
         }
 
         fitFont(current, columns);
@@ -1692,7 +1868,7 @@
     }
 
     function advanceLabels(current, order, row) {
-        var time = current.lib._openmpt_module_get_position_seconds(current.module);
+        var time = current.audio ? current.audio.position : 0;
         var flow = current.flow;
 
         if (!flow) {
@@ -1715,11 +1891,10 @@
     }
 
     function updatePattern(current) {
-        var lib = current.lib;
-        var module = current.module;
-        var pattern = lib._openmpt_module_get_current_pattern(module);
-        var row = lib._openmpt_module_get_current_row(module);
-        var order = lib._openmpt_module_get_current_order(module);
+        var audio = current.audio || {};
+        var pattern = audio.pattern;
+        var row = audio.row;
+        var order = audio.order;
         var normalized;
         var bpm;
         var meta;
@@ -1737,7 +1912,7 @@
             }
         }
 
-        bpm = Math.round(lib._openmpt_module_get_current_estimated_bpm(module));
+        bpm = Math.round(audio.bpm || 0);
         meta = 'ord ' + (order + 1) + ' \u00b7 pat ' + (pattern + 1) + ' \u00b7 ' + bpm + ' bpm';
 
         advanceLabels(current, order, row);
@@ -1811,11 +1986,8 @@
     }
 
     function vu(current, channel) {
-        return Math.min(1, Math.max(
-            0,
-            current.lib._openmpt_module_get_current_channel_vu_left(current.module, channel),
-            current.lib._openmpt_module_get_current_channel_vu_right(current.module, channel)
-        ));
+        return current.audio && current.audio.vu ?
+            (current.audio.vu[channel] || 0) : 0;
     }
 
     function drawMeters(current) {
@@ -1891,12 +2063,13 @@
             return;
         }
 
-        // Pausing during the final buffer must not let the scheduled finish
-        // rewind the track and zero the elapsed time.
-        cancelEnd(current);
         current.playing = false;
         window.cancelAnimationFrame(current.frame);
-        current.processor.disconnect();
+        sendTransport(current, {
+            type: 'pause',
+            token: current.token
+        });
+        suspendAudio(current);
         current.ui.toggle.setAttribute('data-state', 'paused');
         current.ui.toggle.textContent = '';
         current.ui.toggle.setAttribute('aria-label', 'Play \u201c' + current.title + '\u201d');
@@ -1922,7 +2095,10 @@
         }
 
         current.playing = true;
-        current.processor.connect(current.ctx.destination);
+        sendTransport(current, {
+            type: 'play',
+            token: current.token
+        });
         current.ui.toggle.setAttribute('data-state', 'playing');
         current.ui.toggle.textContent = '';
         current.ui.toggle.setAttribute('aria-label', 'Pause \u201c' + current.title + '\u201d');
@@ -1935,18 +2111,16 @@
             return;
         }
 
-        cancelEnd(current);
         current.playing = false;
         window.cancelAnimationFrame(current.frame);
-        current.processor.disconnect();
-        current.lib._openmpt_module_set_position_seconds(current.module, 0);
+        suspendAudio(current);
         current.ui.toggle.setAttribute('data-state', 'paused');
         current.ui.toggle.textContent = '';
         current.ui.toggle.setAttribute('aria-label', 'Play \u201c' + current.title + '\u201d');
         current.seeking = false;
-        // The engine rewound to the start: drop the old walk state so the
-        // tracker redraws row 0 with its headers instead of staying on the
-        // final pattern/row.
+        current.seekPending = false;
+        // The engine rewound to the start and sent its state first: drop the
+        // old walk state so the tracker redraws row 0 with its headers.
         current.flow = null;
         current.lastTimeText = '';
         current.lastSeekValue = '';
@@ -1966,7 +2140,7 @@
     }
 
     function active() {
-        return Boolean(session && session.processor);
+        return Boolean(session && session.started);
     }
 
     function toggle() {
