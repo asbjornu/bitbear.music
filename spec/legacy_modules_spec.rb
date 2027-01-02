@@ -88,6 +88,16 @@ describe 'legacy tracker modules' do
     end
   end
 
+  it 'plays modules through an AudioWorklet instead of the main thread' do
+    player = File.read(File.join(source_root, '_site', 'assets', 'scripts', 'cover-audio.js'))
+    worklet_path = File.join(source_root, '_site', 'assets', 'scripts', 'cover-audio-worklet.js')
+
+    expect(player).not_to include('createScriptProcessor')
+    expect(player).to include('AudioWorkletNode')
+    expect(File).to exist(worklet_path)
+    expect(File.read(worklet_path)).to include("registerProcessor('cover-audio'")
+  end
+
   def soundcloud?(data)
     Array(data['links']).any? { |link| link.to_s.match?(/soundcloud\.com/i) }
   end

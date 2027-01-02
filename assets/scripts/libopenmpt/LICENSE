@@ -8,11 +8,12 @@ These are the unmodified build that Demozoo ships for its Cowbell player:
 
   https://github.com/demozoo/demozoo/tree/main/productions/static/productions/js/cowbell
 
-They are driven here by assets/scripts/cover-audio.js, which renders the
-module into a ScriptProcessorNode for Web Audio playback and reads
-libopenmpt's per-channel VU levels to draw the volume bars in the tracker
-view. No AnalyserNode or spectrum visualiser is used. The Cowbell player and
-adapter themselves (cowbell.min.js, openmpt.min.js) are not vendored.
+They are driven here by assets/scripts/cover-audio.js and
+assets/scripts/cover-audio-worklet.js, which render the module inside an
+AudioWorkletProcessor for Web Audio playback and read libopenmpt's
+per-channel VU levels to draw the volume bars in the tracker view. No
+AnalyserNode or spectrum visualiser is used. The Cowbell player and adapter
+themselves (cowbell.min.js, openmpt.min.js) are not vendored.
 
 
 Cowbell
